@@ -1,0 +1,71 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "read",
+      "description": "批量读取主表A、辅助表B、附注N。一次可读多个，返回各行的引用、标签和数值。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "A",
+                "B",
+                "N"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 3
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "calc",
+      "description": "可选试算。返回当前值和引用，不判分。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "formula": {
+            "type": "string",
+            "description": "公式文本，引用已读取单元格，按指定单位返回数值"
+          }
+        },
+        "required": [
+          "formula"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "submit",
+      "description": "交付可重算公式。有效提交将结束本题。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "formula": {
+            "type": "string",
+            "description": "公式文本，引用已读取单元格，按指定单位返回数值"
+          }
+        },
+        "required": [
+          "formula"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+]
