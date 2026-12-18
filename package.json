@@ -1,0 +1,16 @@
+{
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-schema": "1.10.0"
+  },
+  "name": "pi-table-harness",
+  "version": "2.2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "packageManager": "npm@10.9.4",
+  "exports": "./src/agent.mjs"
+}
