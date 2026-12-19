@@ -297,11 +297,100 @@ def _scalar(value):
     return value
 
 
+def _expand(wb, op, request):
+    """Expand into ordinary edits so replay and final delivery use the same validator."""
+    from openpyxl.formula.translate import Translator, TranslatorError
+    from openpyxl.utils import get_column_letter
+    from xlsx_calc import validate_formula
+
+    name = request["sheet"]
+    _need(name in wb.sheetnames, "missing_sheet")
+    a, b, c, d = _bounds(request["range"], 2048)
+    if op == "fill_formula":
+        formula = request["formula"]
+        validate_formula(formula, wb.sheetnames)
+        origin = wb[name].cell(a, b).coordinate
+        translator = Translator(formula, origin=origin)
+    else:
+        source = request["source"]
+        _need(source["sheet"] in wb.sheetnames, "missing_sheet")
+        sheet = wb[source["sheet"]]
+        top, left, bottom, right = _bounds(source["range"], 2048)
+        _need((bottom-top, right-left) == (c-a, d-b), "range_shape_mismatch")
+
+    def value(row, col):
+        if op == "fill_formula":
+            return translator.translate_formula(row_delta=row-a, col_delta=col-b)
+        cell = sheet.cell(top+row-a, left+col-b)
+        if cell.data_type == "f":
+            return Translator(cell.value, origin=cell.coordinate).translate_formula(
+                row_delta=a-top, col_delta=b-left)
+        _need(cell.data_type != "e" and not str(cell.value).startswith("="), "unsupported_copy_value")
+        _need(type(cell.value) in (int, float, str, bool, type(None)), "unsupported_copy_value")
+        return cell.value
+
+    # Take a snapshot before applying anything, including overlapping copies.
+    patches = []
+    width = min(d-b+1, MAX_RANGE)
+    height = MAX_RANGE // width
+    try:
+        for r in range(a, c+1, height):
+            for s in range(b, d+1, width):
+                end_row, end_col = min(c, r+height-1), min(d, s+width-1)
+                ref = f"{get_column_letter(s)}{r}:{get_column_letter(end_col)}{end_row}"
+                values = [[value(i, j) for j in range(s, end_col+1)] for i in range(r, end_row+1)]
+                patches.append(dict(sheet=name, range=ref, values=values))
+    except TranslatorError as exc:
+        raise ValueError("invalid_translated_reference") from exc
+    return patches
+
+
+def _check_errors(wb, allowed):
+    from xlsx_calc import Calculator
+    from openpyxl.utils import get_column_letter
+    calc = Calculator(wb)
+    issues = []
+    count = 0
+    for name, i, j in sorted(allowed):
+        cell = wb[name]._cells.get((i, j))
+        address = f"{get_column_letter(j)}{i}"
+        if cell is None or not _present(cell.value):
+            reason = "blank"
+        else:
+            try:
+                calc.value(name, address)
+                continue
+            except ValueError as exc:
+                if str(exc) == "calculation_limit":
+                    raise
+                reason = str(exc)
+        count += 1
+        if len(issues) < 10:
+            issues.append(dict(sheet=name, cell=address, issue=reason))
+    return dict(checked=len(allowed), issue_count=count, examples=issues)
+
+
 def execute(request):
     from xlsx_calc import Calculator
     book, edits, op = request["book"], request["edits"], request["op"]
     wb, allowed = _open(book)
     _edit(wb, allowed, edits)
+    if op in ("fill_formula", "copy_range"):
+        _need(allowed, "read_only")
+        patches = _expand(wb, op, request)
+        _edit(wb, allowed, edits + patches)
+        return {"patches": patches}
+    if op == "inspect_workbook":
+        return {"sheets": [dict(name=w.title, dimension=w.calculate_dimension(),
+                                formulas=sum(c.data_type == "f" for c in w._cells.values()),
+                                writable=book["write_ranges"].get(w.title, [])) for w in wb]}
+    if op == "check_errors":
+        return _check_errors(wb, allowed)
+    if op in ("read_ranges", "recalculate_ranges"):
+        ranges = request["ranges"]
+        _need(isinstance(ranges, list) and 1 <= len(ranges) <= 16, "invalid_batch")
+        calc = Calculator(wb) if op == "recalculate_ranges" else None
+        return {"ranges": [_read(wb, item, calc) for item in ranges]}
     if op == "list_sheets":
         return {"sheets": [{"name": w.title, "dimension": w.calculate_dimension()} for w in wb],
                 "write_ranges": book["write_ranges"]}
@@ -309,11 +398,14 @@ def execute(request):
         _need(edits, "no_edits")
         return {"applied": len(edits)}
     _need(op in ("read_range", "recalculate"), "unknown_operation")
+    return _read(wb, request, Calculator(wb) if op == "recalculate" else None)
+
+
+def _read(wb, request, calc):
     name, ref = request["sheet"], request["range"]
     _need(name in wb.sheetnames, "missing_sheet")
     ws = wb[name]
     a, b, c, d = _bounds(ref)
-    calc = Calculator(wb) if op == "recalculate" else None
     values, formats = [], {}
     for i in range(a, c+1):
         row = []

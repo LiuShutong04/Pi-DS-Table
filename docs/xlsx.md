@@ -68,3 +68,29 @@ python3 harness.py simulate --plan excel-plan.json --fail-first 1 --trace --out 
 **改变模型能看到或调用的内容。** 换成实际工作簿、改变提示、预算、权限、模型或交付格式后，冻结新计划，对受影响题重新跑基线。只修改离线评分逻辑且旧交付物和轨迹足够时，可重评分并保留前后记录。若全组要以同一混合计划报告正式成绩，请与原有选题试测分开记录。
 
 **结构验收与正确性分开。** 例如模板题可用数量 3、2，单价 12、17，核对合计 70。再把第一笔数量改为 4，应得到 82。只填 70 的副本虽然非空，仍须在私有评分中失败。正确的等价公式应通过。重算器或模板出错时先排查环境，不能把这类问题直接算作 Agent 缺陷。
+
+## 大型模板试验分支 feature/xlsx-batch-tools
+
+按 README 安装依赖后，可在仓库根目录运行以下离线检查。将 data/tasks.jsonl 换成自己的公开题单路径，附件路径相对于题单解析。工具与提示已变更，请重新生成计划。
+
+```bash
+python3 -B -m unittest discover -s tests -p 'test_*.py'
+node --test tests/*.mjs
+python3 harness.py plan --input data/tasks.jsonl --config config/xlsx-pilot.json --out pilot-plan.json
+python3 harness.py check --plan pilot-plan.json
+```
+
+试验配置需显式选择，团队默认配置保持原样。简单、中等、困难每次尝试分别允许 24、32、42 次工具调用，16、22、28 轮，480、720、960 秒。各档上下文 55000 字节，最多尝试三次。批次保护线为 600 次 HTTP 请求和已报告的 650000 tokens，触发后可能提前结束。十题按 3/4/3 分布全部耗尽预算时最多需要 690 次 HTTP 请求。正式实验前由团队统一预算。
+
+| 新工具 | 示例参数 | 作用 |
+| --- | --- | --- |
+| `inspect_workbook` | `{}` | 逐表查看尺寸、公式数和可写区 |
+| `read_ranges` | `{"ranges":[{"sheet":"订单","range":"B2:C3"},{"sheet":"汇总","range":"B2"}]}` | 顺序读取 1 至 16 块，每块最多 512 格 |
+| `recalculate_ranges` | 同上 | 在同一编辑状态下试算各区域 |
+| `fill_formula` | `{"sheet":"汇总","range":"B2:B101","formula":"=订单!B2*订单!C2"}` | 以目标左上角为起点，按相对、绝对和混合引用向右、向下填充 |
+| `copy_range` | `{"source":{"sheet":"汇总","range":"B2:B5"},"sheet":"汇总","range":"B6:B9"}` | 等大复制普通值和公式，平移相对引用，保留目标格式。空格会清空目标，不支持日期对象或错误值 |
+| `check_errors` | `{}` | 扫描全部可写位置，返回空格和试算错误总数及前十例。允许留空的位置也会报告。业务正确性须另行判分 |
+
+后三项只在可编辑任务中提供。填充和复制单次最多 2048 格，内部拆为最多 512 格的编辑块，累计仍限 128 块和 4096 格，重复写入重复计数。越权时整次操作撤销。超出响应大小或上下文限制时请缩小范围。暂存完成后调用 `submit({})`。
+
+试算额外支持 ROUNDUP、ROUNDDOWN、IFERROR、INDEX、MATCH、VLOOKUP、SUMIF、SUMIFS、COUNTIF、COUNTIFS。MATCH 末参数须为 0，VLOOKUP 末参数须为 FALSE 或 0。条件区域与求和区域须等大，不支持通配符。IFERROR 只处理部分计算错误，循环引用、资源上限和不支持的语法仍会报错。

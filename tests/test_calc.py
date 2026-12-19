@@ -58,6 +58,21 @@ class CalcTests(unittest.TestCase):
         self.assertEqual(self.result('=-2^2+2^3^2'), 68)
         self.assertEqual(self.result('=10-4-1+6/2*2'), 11)
 
+    def test_exact_lookup_and_conditions(self):
+        self.ws["B1"], self.ws["B2"] = 10, 20
+        self.assertEqual(self.result("=INDEX(B1:B2,MATCH(东区!B2,A1:A2,0))"), 20)
+        self.assertEqual(self.result("=VLOOKUP(2,A1:B2,2,FALSE)"), 20)
+        self.assertEqual(self.result("=IFERROR(MATCH(5,A1:A2,0),-1)"), -1)
+        self.assertEqual(self.result('=SUMIF(A1:A2,">1",B1:B2)'), 20)
+        self.assertEqual(self.result('=COUNTIF(A1:A2,"<=2")'), 2)
+        self.assertEqual(self.result('=COUNTIFS(A1:A2,">0",B1:B2,10)'), 1)
+        self.assertEqual(self.result('=SUMIFS(B1:B2,A1:A2,2,B1:B2,">0")'), 20)
+        self.assertEqual(self.result("=ROUNDUP(-1.01,1)"), -1.1)
+        self.assertEqual(self.result("=ROUNDDOWN(-123,-1)"), -120)
+        for f in ("=MATCH(1,A1:A2,1)", "=SUMIF(A1:A2,1,B1:B3)", "=IFERROR(C2,0)"):
+            with self.assertRaises(ValueError):
+                self.result(f)
+
     def test_dates(self):
         self.wb.epoch = CALENDAR_MAC_1904
         self.ws["B1"] = date(1904, 1, 2)

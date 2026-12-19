@@ -17,6 +17,7 @@ secrets/
 .codex/
 # Dependencies and caches
 node_modules/
+node_modules
 .venv/
 venv/
 __pycache__/
@@ -48,3 +49,4 @@ simulation-*/
 !package-lock.json
 !/config/formula-tools.json
 !/config/protocol.json
+!/config/xlsx-pilot.json

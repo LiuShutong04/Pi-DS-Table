@@ -8,7 +8,7 @@ Dates return serials in the workbook epoch. Python floats, decimal ROUND and
 case-insensitive text equality are a preview, not full Excel compatibility.
 """
 from datetime import date, time, timedelta
-from decimal import Decimal, ROUND_HALF_UP, localcontext
+from decimal import Decimal, ROUND_HALF_UP, ROUND_UP, ROUND_DOWN, localcontext
 import math
 import operator
 import re
@@ -17,7 +17,11 @@ from openpyxl.utils.cell import column_index_from_string
 from openpyxl.utils.datetime import to_excel
 
 AGG = {"SUM", "COUNT", "MIN", "MAX", "AVERAGE", "AND", "OR"}
-ARITY = {**dict.fromkeys(AGG, (1, 255)), "IF": (2, 3), "ROUND": (2, 2),
+ROUNDING = {"ROUND": ROUND_HALF_UP, "ROUNDUP": ROUND_UP, "ROUNDDOWN": ROUND_DOWN}
+LOOKUPS = {"INDEX": (2, 3), "MATCH": (3, 3), "VLOOKUP": (4, 4)}
+CONDITIONAL = {"COUNTIF": (2, 2), "SUMIF": (2, 3), "COUNTIFS": (2, 254), "SUMIFS": (3, 255)}
+ARITY = {**dict.fromkeys(AGG, (1, 255)), "IF": (2, 3), **dict.fromkeys(ROUNDING, (2, 2)),
+         **LOOKUPS, **CONDITIONAL, "IFERROR": (2, 2),
          "ABS": (1, 1), "NOT": (1, 1), "TRUE": (0, 0), "FALSE": (0, 0)}
 COMPARE = {"=": operator.eq, "<>": operator.ne, "<": operator.lt, "<=": operator.le,
            ">": operator.gt, ">=": operator.ge}
@@ -113,7 +117,8 @@ def _parse(text, names):
                 if tokens[i][1] != ")":
                     while True:
                         arg = expression(depth+1)
-                        _check(arg[0] != "range" or name in AGG, "unsupported_array")
+                        _check(arg[0] != "range" or name in AGG or name in LOOKUPS or
+                               name in CONDITIONAL, "unsupported_array")
                         args.append(arg)
                         if tokens[i][1] != ",":
                             break
@@ -121,6 +126,8 @@ def _parse(text, names):
                 take(")")
             lo, hi = ARITY[name]
             _check(lo <= len(args) <= hi, "function_arity")
+            if name in ("COUNTIFS", "SUMIFS"):
+                _check(len(args) % 2 == lo % 2, "function_arity")
             left = ("call", name, args)
         else:
             raise ValueError("invalid_formula")
@@ -177,6 +184,31 @@ def _compare(op, a, b):
     return COMPARE[op](a, b)
 
 
+def _area(arg):
+    if arg[0] == "ref":
+        return (*arg[1:], *arg[2:])
+    _check(arg[0] == "range", "expected_range")
+    return arg[1:]
+
+
+def _criterion(value):
+    op = "="
+    if isinstance(value, str):
+        _check(not any(c in value for c in "*?~"), "wildcards_unsupported")
+        match = re.match(r"<=|>=|<>|<|>|=", value)
+        if match:
+            op = match[0]
+            value = value[len(op):]
+        if re.fullmatch(rf"[+-]?{NUM}", value):
+            value = _finite(float(value))
+
+    def matches(cell):
+        if isinstance(value, (float, int)) and type(cell) not in (int, float, bool):
+            return op == "<>"
+        return _compare(op, cell, value)
+    return matches
+
+
 class Calculator:
     def __init__(self, workbook):
         self.book = workbook
@@ -231,6 +263,61 @@ class Calculator:
         self.cache[key] = v
         return v
 
+    def _lookup(self, name, args, sheet, depth, get):
+        tab, top, left, bottom, right = _area(args[0 if name == "INDEX" else 1])
+        height, width = bottom-top+1, right-left+1
+
+        def at(row, col):
+            _check(1 <= row <= height and 1 <= col <= width and
+                   row == int(row) and col == int(col), "lookup_out_of_bounds")
+            return self._cell(tab or sheet, top+int(row)-1, left+int(col)-1, depth+1)
+
+        if name == "INDEX":
+            row = _number(get(args[1]))
+            if len(args) == 2 and height == 1:
+                return at(1, row)
+            _check(len(args) == 3 or width == 1, "expected_column_index")
+            return at(row, _number(get(args[2])) if len(args) == 3 else 1)
+        _check(get(args[-1]) == 0, "exact_match_only")
+        key = get(args[0])
+        if isinstance(key, str):
+            _check(not any(c in key for c in "*?~"), "wildcards_unsupported")
+        if name == "MATCH":
+            _check(min(width, height) == 1, "expected_vector")
+            for i in range(1, max(height, width)+1):
+                if _compare("=", key, at(i, 1) if width == 1 else at(1, i)):
+                    return i
+        else:
+            column = _number(get(args[2]))
+            for i in range(1, height+1):
+                if _compare("=", key, at(i, 1)):
+                    return at(i, column)
+        raise ValueError("lookup_not_found")
+
+    def _conditional(self, name, args, sheet, depth, get):
+        if name == "SUMIF":
+            args = [args[-1] if len(args) == 3 else args[0], *args[:2]]
+        offset = int(name.startswith("SUM"))
+        areas = [_area(a) for a in args[offset::2]]
+        tests = [_criterion(get(a)) for a in args[offset+1::2]]
+        total = _area(args[0]) if offset else None
+        sizes = {(b-t+1, r-l+1) for _, t, l, b, r in areas + ([total] if total else [])}
+        _check(len(sizes) == 1, "range_shape_mismatch")
+        height, width = sizes.pop()
+
+        def read(area, i, j):
+            tab, top, left, _, _ = area
+            return self._cell(tab or sheet, top+i, left+j, depth+1)
+
+        values = []
+        for i in range(height):
+            for j in range(width):
+                if all(test(read(area, i, j)) for test, area in zip(tests, areas)):
+                    value = read(total, i, j) if total else 1
+                    if type(value) in (int, float):
+                        values.append(value)
+        return _finite(math.fsum(values))
+
     def _compute(self, node, sheet, depth):
         self._charge(depth)
         def get(x):
@@ -253,6 +340,20 @@ class Calculator:
             return _finite(MATH[name](a, b))
         _check(kind == "call", "unsupported_array")
         args = args[0]
+        if name in LOOKUPS:
+            return self._lookup(name, args, sheet, depth, get)
+        if name in CONDITIONAL:
+            return self._conditional(name, args, sheet, depth, get)
+        if name == "IFERROR":
+            try:
+                return get(args[0])
+            except ZeroDivisionError:
+                return get(args[1])
+            except ValueError as exc:
+                if str(exc) not in ("lookup_not_found", "lookup_out_of_bounds", "excel_error_cell",
+                                    "expected_number", "division_by_zero"):
+                    raise
+                return get(args[1])
         if name in ("TRUE", "FALSE"):
             return name == "TRUE"
         if name == "IF":
@@ -263,13 +364,13 @@ class Calculator:
             return not _logical(get(args[0]))
         if name == "ABS":
             return abs(_number(get(args[0])))
-        if name == "ROUND":
+        if name in ROUNDING:
             v, digits = map(lambda x: _number(get(x)), args)
             _check(abs(digits) <= 100, "round_digits_limit")
             with localcontext() as ctx:
                 ctx.prec = 420
                 return _finite(float(Decimal(str(v)).quantize(
-                    Decimal(1).scaleb(-int(digits)), rounding=ROUND_HALF_UP)))
+                    Decimal(1).scaleb(-int(digits)), rounding=ROUNDING[name])))
 
         def items(arg):
             if arg[0] == "range":

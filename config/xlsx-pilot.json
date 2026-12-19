@@ -1,0 +1,57 @@
+{
+  "version": "pi-ds-table-2.2",
+  "models": [
+    "deepseek-v4.1-flash-1017"
+  ],
+  "mode": "general",
+  "policy": "tiered",
+  "fallback": "error",
+  "shared": {
+    "temperature": 0.2,
+    "enable_thinking": false,
+    "stream": false,
+    "tool_choice": "auto",
+    "tool_execution": "sequential",
+    "retries_429": 1,
+    "retry_wait_ms": 2000,
+    "http_timeout_ms": 90000,
+    "calc_timeout_ms": 20000,
+    "context_policy": "pin-read-drop-oldest-pair",
+    "provider_context_tokens": 65536,
+    "max_http_requests": 600,
+    "stop_after_reported_tokens": 650000,
+    "order_seed": 20261215
+  },
+  "tiers": {
+    "easy": {
+      "turns": 16,
+      "tools": 24,
+      "max_output": 4096,
+      "output_total": 18000,
+      "context_bytes": 55000,
+      "input_bytes": 1800000,
+      "seconds": 480,
+      "attempts": 3
+    },
+    "medium": {
+      "turns": 22,
+      "tools": 32,
+      "max_output": 4096,
+      "output_total": 32000,
+      "context_bytes": 55000,
+      "input_bytes": 1800000,
+      "seconds": 720,
+      "attempts": 3
+    },
+    "hard": {
+      "turns": 28,
+      "tools": 42,
+      "max_output": 4096,
+      "output_total": 48000,
+      "context_bytes": 55000,
+      "input_bytes": 1800000,
+      "seconds": 960,
+      "attempts": 3
+    }
+  }
+}

@@ -21,6 +21,37 @@ const call=async(s,name,args={})=>(await s.tools.find(t=>t.name===name).execute(
 const patch={sheet:'模型',range:'A1',values:[["='原始数据'!C1+2"]]};
 const target={sheet:'模型',range:'A1:B1'};
 
+test('large fills split into replayable blocks and fail atomically',async()=>{
+  const task=build();
+  task.resources.x.__workbook__.write_ranges={'模型':['A1:B300']};
+  const s=makeSession(task,'general',20000,'system',true,{context_bytes:55000});
+  const fill={sheet:'模型',range:'A1:B300',formula:"='原始数据'!A$1+1"};
+  assert.deepEqual(await call(s,'fill_formula',fill),{applied:2,cells:600});
+  await assert.rejects(()=>call(s,'fill_formula',{...fill,range:'A1:B301',formula:'=0'}),/not_writable/);
+  assert.deepEqual((await call(s,'recalculate',{sheet:'模型',range:'A300:B300'})).values,[[5,6]]);
+  await call(s,'fill_formula',{sheet:'模型',range:'B300',formula:'=B300'});
+  const report=await call(s,'check_errors');
+  assert.equal(report.checked,600);
+  assert.deepEqual(report.examples,[{sheet:'模型',cell:'B300',issue:'circular_reference'}]);
+});
+
+test('fill, copy, multi-sheet reads and error checks respect the session',async()=>{
+  const s=session();
+  assert.equal((await call(s,'inspect_workbook')).sheets[0].formulas,1);
+  assert.equal((await call(s,'check_errors')).issue_count,1);
+  const formula="='原始数据'!A$1+'原始数据'!$B$1";
+  await call(s,'fill_formula',{...target,formula});
+  await assert.rejects(()=>call(s,'fill_formula',{...target,range:'B1:C1',formula:'=0'}),/not_writable/);
+  const ranges=[target,{sheet:'原始数据',range:'C1'}];
+  assert.deepEqual((await call(s,'recalculate_ranges',{ranges})).ranges.map(r=>r.values),[[[9,10]],[[9]]]);
+  assert.equal((await call(s,'read_ranges',{ranges})).ranges[0].values[0][0],formula);
+  await call(s,'copy_range',{sheet:'模型',range:'B1',source:{sheet:'模型',range:'A1'}});
+  assert.equal((await call(s,'check_errors')).issue_count,0);
+  await call(s,'submit');
+  assert.equal(JSON.parse(s.result.answer).edits.at(-1).values[0][0],"='原始数据'!B$1+'原始数据'!$B$1");
+  assert.ok(!session(false).tools.some(t=>['copy_range','fill_formula','check_errors'].includes(t.name)));
+});
+
 test('legacy session and validation',()=>{
   const args=[plain,'general',1000,'system',true];
   assert.equal(JSON.stringify(makeSession(...args)),JSON.stringify(plainSession(...args)));
